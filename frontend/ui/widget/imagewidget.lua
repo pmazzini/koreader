@@ -160,7 +160,6 @@ function ImageWidget:_loadfile()
             -- hit cache
             self._bb = cached.bb
             self._bb_disposable = false -- don't touch or free a cached _bb
-            self._is_straight_alpha = cached.is_straight_alpha
         else
             if util.getFileNameSuffix(self.file) == "svg" then
                 local zoom
@@ -171,16 +170,12 @@ function ImageWidget:_loadfile()
                     width = self.width
                     height = self.height
                 end
-                -- If NanoSVG is used by renderSVGImageFile, we'll get self._is_straight_alpha=true,
-                -- and paintTo() must use alphablitFrom() instead of pmulalphablitFrom() (which is
-                -- fine for everything MuPDF renders out)
-                self._bb, self._is_straight_alpha = RenderImage:renderSVGImageFile(self.file, width, height, zoom)
+                self._bb = RenderImage:renderSVGImageFile(self.file, width, height, zoom)
 
                 -- Ensure we always return a BB, even on failure
                 if not self._bb then
                     logger.warn("ImageWidget: Failed to render SVG image file:", self.file)
                     self._bb = RenderImage:renderCheckerboard(width, height, Screen.bb:getType())
-                    self._is_straight_alpha = false
                 end
             else
                 self._bb = RenderImage:renderImageFile(self.file, false, width, height)
@@ -188,7 +183,6 @@ function ImageWidget:_loadfile()
                 if not self._bb then
                     logger.warn("ImageWidget: Failed to render image file:", self.file)
                     self._bb = RenderImage:renderCheckerboard(width, height, Screen.bb:getType())
-                    self._is_straight_alpha = false
                 end
 
                 if scale_for_dpi_here then
@@ -211,27 +205,15 @@ function ImageWidget:_loadfile()
                     icon_bb:fill(Blitbuffer.COLOR_WHITE)
 
                     -- And now simply compose the icon on top of that, with dithering if necessary
-                    -- Remembering that NanoSVG feeds us straight alpha, unlike MµPDF
-                    if self._is_straight_alpha then
-                        if Screen.sw_dithering then
-                            icon_bb:ditheralphablitFrom(self._bb, 0, 0, 0, 0, icon_bb.w, icon_bb.h)
-                        else
-                            icon_bb:alphablitFrom(self._bb, 0, 0, 0, 0, icon_bb.w, icon_bb.h)
-                        end
+                    if Screen.sw_dithering then
+                        icon_bb:ditherpmulalphablitFrom(self._bb, 0, 0, 0, 0, icon_bb.w, icon_bb.h)
                     else
-                        if Screen.sw_dithering then
-                            icon_bb:ditherpmulalphablitFrom(self._bb, 0, 0, 0, 0, icon_bb.w, icon_bb.h)
-                        else
-                            icon_bb:pmulalphablitFrom(self._bb, 0, 0, 0, 0, icon_bb.w, icon_bb.h)
-                        end
+                        icon_bb:pmulalphablitFrom(self._bb, 0, 0, 0, 0, icon_bb.w, icon_bb.h)
                     end
 
                     -- Free the original icon w/ an alpha-channel, keep the flattened one
                     self._bb:free()
                     self._bb = icon_bb
-
-                    -- There's no longer an alpha channel ;)
-                    self._is_straight_alpha = nil
                 end
             end
 
@@ -243,7 +225,6 @@ function ImageWidget:_loadfile()
                 logger.dbg("cache", hash)
                 cached = {
                     bb = self._bb,
-                    is_straight_alpha = self._is_straight_alpha,
                 }
                 ImageCache:insert(hash, cached, tonumber(cached.bb.stride) * cached.bb.h)
             end
@@ -546,23 +527,12 @@ function ImageWidget:paintTo(bb, x, y)
         end
     end
     if do_alpha then
-        --- @note: MuPDF feeds us premultiplied alpha (and we don't care w/ GifLib, as alpha is all or nothing),
-        ---        while NanoSVG feeds us straight alpha.
-        ---        SVG icons are currently flattened at caching time, so we'll only go through the straight alpha
-        ---        codepath for non-icons SVGs.
-        if self._is_straight_alpha then
-            --- @note: Our icons are already dithered properly, either at encoding time, or at caching time.
-            if Screen.sw_dithering and not self.is_icon then
-                bb:ditheralphablitFrom(self._bb, x, y, self._offset_x, self._offset_y, size.w, size.h)
-            else
-                bb:alphablitFrom(self._bb, x, y, self._offset_x, self._offset_y, size.w, size.h)
-            end
+        --- @note: MuPDF and LunaSVG feed us premultiplied alpha (and we don't care w/ GifLib, as alpha is all or nothing).
+        ---        Our icons are already dithered properly, either at encoding time, or at caching time.
+        if Screen.sw_dithering and not self.is_icon then
+            bb:ditherpmulalphablitFrom(self._bb, x, y, self._offset_x, self._offset_y, size.w, size.h)
         else
-            if Screen.sw_dithering and not self.is_icon then
-                bb:ditherpmulalphablitFrom(self._bb, x, y, self._offset_x, self._offset_y, size.w, size.h)
-            else
-                bb:pmulalphablitFrom(self._bb, x, y, self._offset_x, self._offset_y, size.w, size.h)
-            end
+            bb:pmulalphablitFrom(self._bb, x, y, self._offset_x, self._offset_y, size.w, size.h)
         end
     else
         if Screen.sw_dithering and not self.is_icon then

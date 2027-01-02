@@ -13,7 +13,7 @@ local Device = require("device")
 -- Backends are lazy-loaded
 local Mupdf = nil
 local Pic = nil
-local NnSVG = nil
+local LunaSVG = nil
 local WebP = nil
 
 local RenderImage = {}
@@ -329,7 +329,9 @@ function RenderImage:scaleBlitBuffer(bb, width, height, free_orig_bb)
     return scaled_bb
 end
 
---- Renders SVG image file as a BlitBuffer with the best renderer
+--- Renders SVG image file as a BlitBuffer with LunaSVG
+--
+-- The original aspect ratio is kept.
 --
 -- @string filename image file path
 -- @int width requested width
@@ -337,25 +339,12 @@ end
 -- @number zoom requested zoom
 -- @treturn BlitBuffer
 function RenderImage:renderSVGImageFile(filename, width, height, zoom)
-    if self.RENDER_SVG_WITH_NANOSVG then
-        return self:renderSVGImageFileWithNanoSVG(filename, width, height, zoom)
-    else
-        return self:renderSVGImageFileWithMupdf(filename, width, height, zoom)
+    if not LunaSVG then
+        LunaSVG = require("libs/libkoreader-lunasvg")
     end
-end
-
--- For now (with our old MuPDF 1.13), NanoSVG is the best renderer
--- Note that both renderers currently enforce keeping the image's
--- original aspect ratio.
-RenderImage.RENDER_SVG_WITH_NANOSVG = true
-
-function RenderImage:renderSVGImageFileWithNanoSVG(filename, width, height, zoom)
-    if not NnSVG then
-        NnSVG = require("libs/libkoreader-nnsvg")
-    end
-    local ok, svg_image = pcall(NnSVG.new, filename)
+    local ok, svg_image = pcall(LunaSVG.new, filename)
     if not ok then
-        logger.warn("failed rendering SVG (NanoSVG):", svg_image)
+        logger.warn("failed rendering SVG (LunaSVG):", svg_image)
         return
     end
     local native_w, native_h = svg_image:getSize()
@@ -391,53 +380,7 @@ function RenderImage:renderSVGImageFileWithNanoSVG(filename, width, height, zoom
     local bb = Blitbuffer.new(width, height, Blitbuffer.TYPE_BBRGB32)
     svg_image:drawTo(bb, zoom, offset_x, offset_y)
     svg_image:free()
-    return bb, true -- is_straight_alpha=true
-end
-
-function RenderImage:renderSVGImageFileWithMupdf(filename, width, height, zoom)
-    local ok, document = pcall(Mupdf.openDocument, filename)
-    if not ok then
-        logger.warn("failed rendering SVG (MuPDF):", document)
-        return
-    end
-    -- document:layoutDocument(width, height, 20) -- does not change anything
-    if document:getPages() <= 0 then
-        return
-    end
-    local page = document:openPage(1)
-    local DrawContext = require("ffi/drawcontext")
-    local dc = DrawContext.new()
-    local native_w, native_h = page:getSize(dc)
-    if not zoom then
-        if width and height then
-            zoom = math.min(width/native_w, height/native_h)
-        elseif width then
-            zoom = width/native_w
-        elseif height then
-            zoom = height/native_h
-        else
-            zoom = 1
-        end
-    end
-    if not width or not height then
-        width = zoom * native_w
-        height = zoom * native_h
-    end
-    width = math.ceil(width)
-    height = math.ceil(height)
-    logger.dbg("renderSVG", filename, zoom, native_w, native_h, ">", width, height)
-    dc:setZoom(zoom)
-    -- local bb = page:draw_new(dc, width, height, 0, 0)
-    -- MuPDF or our FFI may fail on some icons (appbar.page.fit),
-    -- avoid a crash and return a blank and black image
-    local rendered, bb = pcall(page.draw_new, page, dc, width, height, 0, 0)
-    if not rendered then
-        logger.warn("MuPDF renderSVG error:", bb)
-        bb = nil
-    end
-    page:close()
-    document:close()
-    return bb -- pre-multiplied alpha: no is_straight_alpha=true
+    return bb
 end
 
 --- Renders a checkerboard pattern (useful as a fallback after a decoding failure)
